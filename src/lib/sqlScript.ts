@@ -2,13 +2,13 @@
  * Supabase SQL Script
  * 
  * 특징:
- * 1. 학생 로그인 없이(No-Auth) 전자칠판에서 자유롭게 클릭할 수 있도록 RLS 완전 비활성화 (Run without RLS)
- * 2. 익명 사용자(anon) 및 모든 역할에 완전한 읽기/쓰기/수정/삭제 권한 부여 (GRANT ALL)
+ * 1. 학생 로그인 없이(No-Auth) 쓰되 RLS를 켜서 읽기 허용·쓰기는 형식/범위 제한
+ * 2. anon에는 필요한 권한만 부여 (TRUNCATE 등 제외), 제출표는 실제 학생·과제만 연결 가능
  * 3. 모든 브라우저 및 전자칠판 간 즉시 동기화되도록 REPLICA IDENTITY FULL 및 supabase_realtime Publication 등록
  * 4. 클라이언트와 100% 일치하는 정규 UUID 기본 학생 20명 및 첫 번째 과제 샘플 데이터 자동 포함
  */
 export const SUPABASE_SQL_SCRIPT = `-- ========================================================
--- 우리반 전자칠판 과제 제출 체크 시스템 (Supabase DDL & RLS 완전 해제)
+-- 우리반 전자칠판 과제 제출 체크 시스템 (Supabase DDL & RLS 적용)
 -- ========================================================
 
 -- 1. 학생 명렬표 테이블 생성
@@ -39,17 +39,60 @@ CREATE TABLE IF NOT EXISTS public.submissions (
     CONSTRAINT unique_student_assignment UNIQUE(student_id, assignment_id)
 );
 
--- 4. [핵심] RLS(Row Level Security) 완전 비활성화
--- 학생이 별도의 로그인/계정 생성 없이 전자칠판이나 모바일에서 즉시 제출할 수 있도록 보안 잠금 해제
-ALTER TABLE public.students DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.assignments DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.submissions DISABLE ROW LEVEL SECURITY;
+-- 4. [보안] RLS(Row Level Security) 켜기
+-- 로그인 없이 쓰는 앱이라 "아무나 전부"는 막을 수 없지만, 위험한 동작은 막고 필요한 동작만 허용합니다.
+ALTER TABLE public.students ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.submissions ENABLE ROW LEVEL SECURITY;
 
--- 5. [권한 허용] 익명(anon) 클라이언트에게 완전한 CRUD 접근 권한 부여
-GRANT ALL ON TABLE public.students TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.assignments TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.submissions TO anon, authenticated, service_role;
-GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
+-- 5. [권한] 필요한 것만 허용 (TRUNCATE·TRIGGER·REFERENCES 등은 주지 않음)
+REVOKE ALL ON TABLE public.students, public.assignments, public.submissions FROM anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.students, public.assignments TO anon, authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.submissions TO anon, authenticated;
+GRANT ALL ON TABLE public.students, public.assignments, public.submissions TO service_role;
+
+-- 정책: 읽기는 모두 허용, 쓰기는 내용 형식이 올바를 때만 허용
+DROP POLICY IF EXISTS "read students" ON public.students;
+DROP POLICY IF EXISTS "write students" ON public.students;
+DROP POLICY IF EXISTS "read assignments" ON public.assignments;
+DROP POLICY IF EXISTS "write assignments" ON public.assignments;
+DROP POLICY IF EXISTS "read submissions" ON public.submissions;
+DROP POLICY IF EXISTS "write submissions" ON public.submissions;
+
+CREATE POLICY "read students" ON public.students FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "read assignments" ON public.assignments FOR SELECT TO anon, authenticated USING (true);
+CREATE POLICY "read submissions" ON public.submissions FOR SELECT TO anon, authenticated USING (true);
+
+CREATE POLICY "write students" ON public.students FOR ALL TO anon, authenticated
+  USING (true)
+  WITH CHECK (char_length(name) BETWEEN 1 AND 30 AND student_number BETWEEN 1 AND 99);
+CREATE POLICY "write assignments" ON public.assignments FOR ALL TO anon, authenticated
+  USING (true)
+  WITH CHECK (char_length(title) BETWEEN 1 AND 100 AND char_length(coalesce(description, '')) <= 300);
+CREATE POLICY "write submissions" ON public.submissions FOR ALL TO anon, authenticated
+  USING (true)
+  WITH CHECK (
+    EXISTS (SELECT 1 FROM public.students s WHERE s.id = student_id)
+    AND EXISTS (SELECT 1 FROM public.assignments a WHERE a.id = assignment_id)
+  );
+
+-- 표 하나에 쌓이는 양 제한 (장난으로 수만 줄 넣는 것 방지)
+CREATE OR REPLACE FUNCTION public.limit_rows() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE cnt int;
+BEGIN
+  EXECUTE format('SELECT count(*) FROM %I.%I', TG_TABLE_SCHEMA, TG_TABLE_NAME) INTO cnt;
+  IF cnt >= TG_ARGV[0]::int THEN
+    RAISE EXCEPTION '% 표의 최대 줄 수(%)를 넘었습니다', TG_TABLE_NAME, TG_ARGV[0];
+  END IF;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS limit_students ON public.students;
+DROP TRIGGER IF EXISTS limit_assignments ON public.assignments;
+DROP TRIGGER IF EXISTS limit_submissions ON public.submissions;
+CREATE TRIGGER limit_students BEFORE INSERT ON public.students FOR EACH ROW EXECUTE FUNCTION public.limit_rows(100);
+CREATE TRIGGER limit_assignments BEFORE INSERT ON public.assignments FOR EACH ROW EXECUTE FUNCTION public.limit_rows(300);
+CREATE TRIGGER limit_submissions BEFORE INSERT ON public.submissions FOR EACH ROW EXECUTE FUNCTION public.limit_rows(30000);
 
 -- 6. [실시간 레코드 복제 설정] 실시간 이벤트 시 전체 변경 행 데이터 전송
 ALTER TABLE public.students REPLICA IDENTITY FULL;
@@ -95,5 +138,5 @@ INSERT INTO public.students (id, student_number, name) VALUES
 ON CONFLICT (id) DO NOTHING;
 
 -- 완료 안내 메시지
-SELECT '우리반 전자칠판 테이블 생성, RLS 완전 해제 및 Realtime 등록 완료!' AS result;
+SELECT '우리반 전자칠판 테이블 생성, RLS 적용 및 Realtime 등록 완료!' AS result;
 `;

@@ -603,8 +603,8 @@ export const TeacherModal: React.FC<TeacherModalProps> = ({
                   <p className="text-xs text-slate-400 leading-relaxed">
                     선생님의 슈파베이스 프로젝트에 연결하면 교실 내 전자칠판, 태블릿, PC 등{' '}
                     <strong className="text-slate-200">어떤 기기에서 열든 0.1초 만에 실시간(Realtime) 동기화</strong>됩니다.
-                    학생들은 계정 로그인 없이 바로 전자칠판을 터치할 수 있도록{' '}
-                    <span className="text-amber-400 font-semibold">RLS 비활성화(Run without RLS)</span>로 동작합니다.
+                    학생들은 계정 로그인 없이 바로 전자칠판을 터치할 수 있고,{' '}
+                    <span className="text-amber-400 font-semibold">RLS 제한 정책</span>이 적용됩니다.
                   </p>
                 </div>
 

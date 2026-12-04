@@ -32,7 +32,7 @@ export const SqlGuideModal: React.FC<SqlGuideModalProps> = ({ isOpen, onClose })
                 Supabase SQL 스크립트 및 설정 가이드
               </h2>
               <p className="text-xs text-slate-400">
-                학생 로그인 없이 바로 사용하기 위한 RLS 비활성화 및 Realtime 설정
+                학생 로그인 없이 바로 사용하기 위한 RLS 적용(읽기 허용·쓰기 제한) 및 Realtime 설정
               </p>
             </div>
           </div>
@@ -80,13 +80,10 @@ export const SqlGuideModal: React.FC<SqlGuideModalProps> = ({ isOpen, onClose })
           <div className="flex items-start gap-3 p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-xl text-amber-200 text-xs">
             <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold text-amber-300">RLS 비활성화 (Run without RLS) 적용 완료</p>
+              <p className="font-semibold text-amber-300">RLS 적용 완료 (필요한 권한만 허용)</p>
               <p className="mt-0.5 text-amber-200/90 leading-relaxed">
-                학생들이 복잡한 로그인이나 계정 생성 없이 전자칠판 터치 한번으로 자유롭게 과제를 제출할 수 있도록
-                <code className="mx-1 px-1 py-0.5 bg-amber-950/60 rounded text-amber-300 font-mono">
-                  ALTER TABLE ... DISABLE ROW LEVEL SECURITY;
-                </code>
-                가 스크립트에 포함되어 있습니다.
+                로그인 없이 터치로 제출할 수 있도록 하되, RLS를 켜서 읽기는 허용하고
+                쓰기는 형식·범위를 제한합니다. (표 삭제·TRUNCATE 등 위험한 권한은 제외)
               </p>
             </div>
           </div>
