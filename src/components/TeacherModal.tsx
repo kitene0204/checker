@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Users,
@@ -65,7 +65,88 @@ export const TeacherModal: React.FC<TeacherModalProps> = ({
   const [newDesc, setNewDesc] = useState('');
   const [assignmentMessage, setAssignmentMessage] = useState<string | null>(null);
 
+  // Teacher password gate (슈파베이스 연결 시에만 비밀번호 필요)
+  const [unlocked, setUnlocked] = useState(supabaseManager.hasTeacherPassword());
+  const [pwInput, setPwInput] = useState('');
+  const [pwError, setPwError] = useState<string | null>(null);
+  const [pwChecking, setPwChecking] = useState(false);
+  const [newPw, setNewPw] = useState('');
+  const [pwChangeMessage, setPwChangeMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) setUnlocked(supabaseManager.hasTeacherPassword());
+  }, [isOpen]);
+
+  useEffect(() => supabaseManager.onTeacherAuthLost(() => setUnlocked(false)), []);
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwChecking(true);
+    setPwError(null);
+    const res = await supabaseManager.verifyTeacherPassword(pwInput);
+    setPwChecking(false);
+    if (res.ok) {
+      setUnlocked(true);
+      setPwInput('');
+    } else {
+      setPwError(res.message || '비밀번호가 맞지 않습니다.');
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPw.trim().length < 4) {
+      setPwChangeMessage('새 비밀번호는 4자 이상이어야 합니다.');
+      return;
+    }
+    const res = await supabaseManager.changeTeacherPassword(newPw.trim());
+    setPwChangeMessage(res.ok ? '비밀번호가 바뀌었습니다.' : res.message || '변경하지 못했습니다.');
+    if (res.ok) setNewPw('');
+    setTimeout(() => setPwChangeMessage(null), 3000);
+  };
+
   if (!isOpen) return null;
+
+  if (!unlocked) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+        <form
+          onSubmit={handleUnlock}
+          className="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl p-6 text-slate-100 space-y-4"
+        >
+          <h2 className="text-lg font-black flex items-center gap-2">
+            <Key className="w-5 h-5 text-amber-400" /> 선생님 확인
+          </h2>
+          <p className="text-xs text-slate-400">명렬표·과제를 고치려면 선생님 비밀번호가 필요합니다.</p>
+          <input
+            type="password"
+            autoFocus
+            value={pwInput}
+            onChange={(e) => setPwInput(e.target.value)}
+            placeholder="비밀번호"
+            className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm focus:outline-none focus:border-amber-400"
+          />
+          {pwError && <p className="text-xs text-rose-400">{pwError}</p>}
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sm font-bold"
+            >
+              닫기
+            </button>
+            <button
+              type="submit"
+              disabled={pwChecking || !pwInput}
+              className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-sm font-black"
+            >
+              {pwChecking ? '확인 중...' : '확인'}
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  }
 
   // --- ROSTER ACTIONS ---
   const handleAddStudent = async (e: React.FormEvent) => {
@@ -635,6 +716,35 @@ export const TeacherModal: React.FC<TeacherModalProps> = ({
                     </button>
                   )}
                 </div>
+
+                {/* Teacher password change */}
+                {supabaseManager.getCredentials().isConfigured && (
+                  <form
+                    onSubmit={handleChangePassword}
+                    className="p-4 rounded-2xl bg-slate-950/80 border border-slate-800 space-y-2.5"
+                  >
+                    <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                      <Key className="w-4 h-4 text-amber-400" />
+                      선생님 비밀번호 바꾸기 (처음 비밀번호는 1234)
+                    </span>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={newPw}
+                        onChange={(e) => setNewPw(e.target.value)}
+                        placeholder="새 비밀번호 (4자 이상)"
+                        className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-sm focus:outline-none focus:border-amber-400"
+                      />
+                      <button
+                        type="submit"
+                        className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black"
+                      >
+                        변경
+                      </button>
+                    </div>
+                    {pwChangeMessage && <p className="text-xs text-amber-300">{pwChangeMessage}</p>}
+                  </form>
+                )}
 
                 {/* Blackboard One-Click Sync Link */}
                 {supabaseManager.getCredentials().isConfigured && (

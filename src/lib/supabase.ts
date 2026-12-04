@@ -413,6 +413,71 @@ class SupabaseManager {
     }
   }
 
+  // --- TEACHER PASSWORD (선생님 전용 쓰기는 비밀번호를 확인하는 RPC로만 가능) ---
+  private teacherPw: string =
+    typeof window !== 'undefined' ? sessionStorage.getItem('classroom_teacher_pw') || '' : '';
+  private onAuthLostCallbacks: Set<() => void> = new Set();
+
+  public needsTeacherPassword(): boolean {
+    return !!this.client;
+  }
+
+  public hasTeacherPassword(): boolean {
+    return !this.client || !!this.teacherPw;
+  }
+
+  public onTeacherAuthLost(cb: () => void): () => void {
+    this.onAuthLostCallbacks.add(cb);
+    return () => this.onAuthLostCallbacks.delete(cb);
+  }
+
+  public lockTeacher() {
+    this.teacherPw = '';
+    sessionStorage.removeItem('classroom_teacher_pw');
+  }
+
+  /** 비밀번호 확인. 성공하면 이 탭에서만(세션) 기억합니다. */
+  public async verifyTeacherPassword(pw: string): Promise<{ ok: boolean; message?: string }> {
+    if (!this.client) return { ok: true };
+    const { data, error } = await this.client.rpc('checker_check_password', { pw });
+    if (error) {
+      return {
+        ok: false,
+        message: '확인 기능을 찾을 수 없습니다. 최신 SQL 스크립트를 Supabase에서 다시 실행해 주세요.',
+      };
+    }
+    if (data === true) {
+      this.teacherPw = pw;
+      sessionStorage.setItem('classroom_teacher_pw', pw);
+      return { ok: true };
+    }
+    return { ok: false, message: '비밀번호가 맞지 않습니다.' };
+  }
+
+  public async changeTeacherPassword(newPw: string): Promise<{ ok: boolean; message?: string }> {
+    if (!this.client) return { ok: false, message: '슈파베이스에 연결된 상태에서만 바꿀 수 있습니다.' };
+    const { error } = await this.client.rpc('checker_change_password', { pw: this.teacherPw, new_pw: newPw });
+    if (error) return { ok: false, message: error.message };
+    this.teacherPw = newPw;
+    sessionStorage.setItem('classroom_teacher_pw', newPw);
+    return { ok: true };
+  }
+
+  /** 선생님 전용 RPC 호출. 비밀번호가 틀리면 잠금 상태로 되돌립니다. */
+  private async teacherRpc(fn: string, args: Record<string, unknown>): Promise<{ ok: boolean; data?: any }> {
+    if (!this.client) return { ok: false };
+    const { data, error } = await this.client.rpc(fn, { pw: this.teacherPw, ...args });
+    if (error) {
+      console.error(`Supabase ${fn} error:`, error.message);
+      if (error.code === '28P01') {
+        this.lockTeacher();
+        this.onAuthLostCallbacks.forEach((cb) => cb());
+      }
+      return { ok: false };
+    }
+    return { ok: true, data };
+  }
+
   // --- DATA FETCHING & MUTATION ---
 
   public async getStudents(): Promise<Student[]> {
@@ -461,29 +526,14 @@ class SupabaseManager {
     }));
 
     if (this.client) {
-      try {
-        // Delete existing and reinsert to sync entire roster
-        await this.client.from('students').delete().neq('student_number', -99999);
-        const { data, error } = await this.client
-          .from('students')
-          .insert(prepared)
-          .select();
-
-        if (!error && data) {
-          const savedList: Student[] = data.map((d: any) => ({
-            id: String(d.id),
-            student_number: Number(d.student_number),
-            name: String(d.name),
-          }));
-          localStorage.setItem(LOCAL_STUDENTS_KEY, JSON.stringify(savedList));
-          this.notifyChange();
-          return true;
-        } else if (error) {
-          console.error('Supabase saveStudents error:', error);
-        }
-      } catch (e) {
-        console.error('Failed to sync students to Supabase:', e);
+      const res = await this.teacherRpc('checker_save_students', { rows: prepared });
+      if (res.ok) {
+        const savedList: Student[] = prepared.map((d) => ({ ...d }));
+        localStorage.setItem(LOCAL_STUDENTS_KEY, JSON.stringify(savedList));
+        this.notifyChange();
+        return true;
       }
+      return false;
     }
 
     localStorage.setItem(LOCAL_STUDENTS_KEY, JSON.stringify(prepared));
@@ -527,13 +577,9 @@ class SupabaseManager {
 
   public async setActiveAssignment(assignmentId: string): Promise<boolean> {
     if (this.client) {
-      try {
-        await this.client.from('assignments').update({ is_active: false }).neq('id', assignmentId);
-        await this.client.from('assignments').update({ is_active: true }).eq('id', assignmentId);
-        this.notifyChange();
-      } catch (e) {
-        console.error(e);
-      }
+      const res = await this.teacherRpc('checker_set_active', { assignment_id: assignmentId });
+      if (res.ok) this.notifyChange();
+      return res.ok;
     }
 
     const assignments = await this.getAssignments();
@@ -557,31 +603,16 @@ class SupabaseManager {
     };
 
     if (this.client) {
-      try {
-        await this.client.from('assignments').update({ is_active: false }).neq('id', 'dummy');
-        const { data, error } = await this.client
-          .from('assignments')
-          .insert({
-            id: newId,
-            title,
-            description,
-            is_active: true,
-          })
-          .select()
-          .single();
-
-        if (!error && data) {
-          this.notifyChange();
-          return {
-            id: String(data.id),
-            title: String(data.title),
-            description: data.description || '',
-            is_active: Boolean(data.is_active),
-          };
-        }
-      } catch (e) {
-        console.error(e);
+      const res = await this.teacherRpc('checker_create_assignment', {
+        new_id: newId,
+        new_title: title,
+        new_desc: description,
+      });
+      if (res.ok) {
+        this.notifyChange();
+        return newAssignment;
       }
+      return null;
     }
 
     const assignments = await this.getAssignments();
@@ -594,13 +625,9 @@ class SupabaseManager {
 
   public async deleteAssignment(id: string): Promise<boolean> {
     if (this.client) {
-      try {
-        await this.client.from('submissions').delete().eq('assignment_id', id);
-        await this.client.from('assignments').delete().eq('id', id);
-        this.notifyChange();
-      } catch (e) {
-        console.error(e);
-      }
+      const res = await this.teacherRpc('checker_delete_assignment', { assignment_id: id });
+      if (res.ok) this.notifyChange();
+      return res.ok;
     }
 
     const assignments = await this.getAssignments();
@@ -713,15 +740,9 @@ class SupabaseManager {
 
   public async resetSubmissions(assignmentId: string): Promise<boolean> {
     if (this.client) {
-      try {
-        await this.client
-          .from('submissions')
-          .update({ is_submitted: false, submitted_at: null })
-          .eq('assignment_id', assignmentId);
-        this.notifyChange();
-      } catch (e) {
-        console.error(e);
-      }
+      const res = await this.teacherRpc('checker_reset_submissions', { assignment_id: assignmentId });
+      if (res.ok) this.notifyChange();
+      return res.ok;
     }
 
     const submissions = await this.getSubmissions();
